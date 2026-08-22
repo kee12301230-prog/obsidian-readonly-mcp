@@ -13,6 +13,7 @@
 - `read_markdown`：读取 Markdown。
 - `search_markdown`：搜索 Markdown。
 - `get_file_info`：查看大小、修改时间、SHA-256 和可写状态。
+- `create_directory`：在允许目录内创建一级普通子文件夹；父目录必须已存在。
 - `create_markdown`：在允许目录创建新文件，禁止覆盖。
 - `update_markdown`：使用预期 SHA-256 更新已有文件，更新前在 Vault 外备份。
 
@@ -28,6 +29,7 @@ npm test
 ## 安全边界
 
 - 写入目录由服务器端固定白名单控制，工具参数不能扩大范围。
+- 创建文件夹只允许一级操作；同名、隐藏目录、缺失父目录、越界和符号链接逃逸均拒绝。
 - 创建目标已存在时拒绝。
 - 更新前先调用 `get_file_info`，把返回的 `sha256` 作为 `expected_sha256`；文件变化时更新会被拒绝。
 - 更新前备份到当前 Windows 用户的本地应用数据目录；备份不在 Vault 和 Git 仓库中。
