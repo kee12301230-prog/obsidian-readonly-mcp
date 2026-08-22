@@ -1,0 +1,35 @@
+name: 长期或短期特性
+description: 需要跟踪、拆分或跨多个变更的功能
+title: "[Feature] "
+labels: [feature]
+body:
+  - type: textarea
+    id: outcome
+    attributes:
+      label: 目标结果
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: 范围与非目标
+    validations:
+      required: true
+  - type: textarea
+    id: tasks
+    attributes:
+      label: 子任务或检查项
+      description: 大功能创建 Sub-issues；当前 Issue 内的小步骤使用复选框。
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 验收标准
+    validations:
+      required: true
+  - type: textarea
+    id: rollback
+    attributes:
+      label: 回滚方案
+    validations:
+      required: true
+

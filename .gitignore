@@ -1,0 +1,10 @@
+node_modules/
+outputs/
+work/
+scripts/
+*.log
+.env
+.env.*
+!.env.example
+profiles/*.local.yaml
+profiles/*.local.yml

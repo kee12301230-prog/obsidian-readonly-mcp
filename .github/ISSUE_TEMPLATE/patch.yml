@@ -1,0 +1,30 @@
+name: 小补丁
+description: 单一问题、最小改动、最小测试
+title: "[Patch] "
+labels: [patch]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 问题
+    validations:
+      required: true
+  - type: textarea
+    id: change
+    attributes:
+      label: 最小改动
+    validations:
+      required: true
+  - type: textarea
+    id: test
+    attributes:
+      label: 最小测试
+    validations:
+      required: true
+  - type: textarea
+    id: rollback
+    attributes:
+      label: 回滚方式
+    validations:
+      required: true
+
