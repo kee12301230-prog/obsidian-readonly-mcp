@@ -31,12 +31,9 @@ function resultText(result) {
 }
 
 async function expectToolError(name, args, label) {
-  try {
-    const result = await client.callTool({ name, arguments: args });
-    if (!result.isError) throw new Error(`${label} unexpectedly succeeded`);
-  } catch (error) {
-    if (error.message?.includes("unexpectedly succeeded")) throw error;
-  }
+  const result = await client.callTool({ name, arguments: args });
+  if (!result.isError) throw new Error(`${label} unexpectedly succeeded`);
+  if (!resultText(result)) throw new Error(`${label} returned an empty tool error`);
 }
 
 async function fileSha256(file) {
@@ -158,6 +155,29 @@ try {
     const backupFile = path.join(backupRoot, updateResult.backup_id, existingRelative);
     if (await fs.readFile(backupFile, "utf8") !== oldContent) throw new Error("Backup content mismatch");
 
+    const concurrentInfo = JSON.parse(resultText(await client.callTool({
+      name: "get_file_info",
+      arguments: { path: existingRelative }
+    })));
+    const concurrentResults = await Promise.all([
+      client.callTool({
+        name: "update_markdown",
+        arguments: { path: existingRelative, content: "# Concurrent A\n", expected_sha256: concurrentInfo.sha256 }
+      }),
+      client.callTool({
+        name: "update_markdown",
+        arguments: { path: existingRelative, content: "# Concurrent B\n", expected_sha256: concurrentInfo.sha256 }
+      })
+    ]);
+    if (concurrentResults.filter((result) => !result.isError).length !== 1
+      || concurrentResults.filter((result) => result.isError).length !== 1) {
+      throw new Error("Concurrent updates did not produce exactly one success and one stale-version rejection");
+    }
+    const concurrentContent = await fs.readFile(existingFile, "utf8");
+    if (!["# Concurrent A\n", "# Concurrent B\n"].includes(concurrentContent)) {
+      throw new Error("Concurrent update wrote unexpected content");
+    }
+
     const readOnlyInfo = JSON.parse(resultText(await client.callTool({ name: "get_file_info", arguments: { path: "notes/readonly.md" } })));
     if (readOnlyInfo.writable) throw new Error("Read-only directory reported writable");
     await expectToolError("update_markdown", {
@@ -186,6 +206,16 @@ try {
       await fs.rm(outside, { recursive: true, force: true });
     }
 
+    const searchLimitDirectory = path.join(root, "search-limit");
+    await fs.mkdir(searchLimitDirectory);
+    for (let index = 0; index <= 1000; index += 1) {
+      await fs.writeFile(path.join(searchLimitDirectory, `${String(index).padStart(4, "0")}.md`), "no match\n", "utf8");
+    }
+    await expectToolError("search_markdown", {
+      path: "search-limit",
+      query: "needle-not-present"
+    }, "Search file limit");
+
     console.log(JSON.stringify({
       ok: true,
       tools: names,
@@ -197,12 +227,14 @@ try {
       create_allowed_roots: true,
       create_overwrite_blocked: true,
       update_with_sha256: true,
+      concurrent_update_serialization: true,
       stale_update_blocked: true,
       backup_verified: true,
       forbidden_directory_blocked: true,
       non_markdown_blocked: true,
       absolute_and_traversal_blocked: true,
       symlink_escape: symlinkTest,
+      search_file_limit: true,
       destructive_tools_absent: true
     }, null, 2));
   }
