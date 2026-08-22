@@ -19,3 +19,7 @@ npm test
 - 架构、安全边界、数据格式、长期依赖或多个独立 PR 的大功能：父 Issue、Sub-issues、ADR、PR、CI 和回滚记录。
 - 小补丁：单一 Issue 或 PR、最小改动、最小测试和回滚说明。
 
+### 轻量补丁验收
+
+- 验收：运行 `npm test`，并由 Pull Request 的 CI 检查通过后合并。
+- 回滚：在 GitHub 上还原对应的 squash commit。
