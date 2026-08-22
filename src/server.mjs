@@ -16,7 +16,11 @@ if (!configuredRoot) {
 const root = await fs.realpath(path.resolve(configuredRoot));
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_SEARCH_RESULTS = 100;
+const MAX_SEARCH_FILES = 1000;
+const MAX_SEARCH_BYTES = 64 * 1024 * 1024;
+const MAX_SEARCH_ENTRIES = 10000;
 const WRITE_ROOT_NAMES = ["00-ChatGPT系统入口", "01-ChatGPT策略主脑"];
+const updateLocks = new Map();
 const backupRoot = path.resolve(
   process.env.OBSIDIAN_MCP_BACKUP_DIR
     ?? path.join(process.env.LOCALAPPDATA ?? os.homedir(), "OpenAI", "obsidian-mcp", "backups")
@@ -222,20 +226,39 @@ async function backupExisting(file, content) {
   return backupId;
 }
 
-async function walkMarkdown(directory, results = []) {
+async function withUpdateLock(file, action) {
+  const key = normalizeForCompare(file);
+  const previous = updateLocks.get(key) ?? Promise.resolve();
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const tail = previous.then(() => gate);
+  updateLocks.set(key, tail);
+  await previous;
+  try {
+    return await action();
+  } finally {
+    release();
+    if (updateLocks.get(key) === tail) updateLocks.delete(key);
+  }
+}
+
+async function* walkMarkdown(directory, state = { entries: 0 }) {
   const entries = await fs.readdir(directory, { withFileTypes: true });
   entries.sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
   for (const entry of entries) {
     if (entry.name.startsWith(".")) continue;
+    state.entries += 1;
+    if (state.entries > MAX_SEARCH_ENTRIES) {
+      throw new Error(`搜索范围超过 ${MAX_SEARCH_ENTRIES} 个目录项，请缩小搜索目录`);
+    }
     const joined = path.join(directory, entry.name);
     if (entry.isSymbolicLink()) continue;
     if (entry.isDirectory()) {
-      await walkMarkdown(joined, results);
+      yield* walkMarkdown(joined, state);
     } else if (entry.isFile() && path.extname(entry.name).toLowerCase() === ".md") {
-      results.push(joined);
+      yield joined;
     }
   }
-  return results;
 }
 
 const server = new McpServer({ name: "obsidian-vault-mcp-server", version: "1.2.0" });
@@ -284,7 +307,7 @@ server.registerTool(
   "search_markdown",
   {
     title: "搜索 Markdown",
-    description: "在 Vault 指定目录内搜索 Markdown 文件名和正文，最多返回 100 条匹配。",
+    description: `在 Vault 指定目录内搜索 Markdown 文件名和正文，最多返回 ${MAX_SEARCH_RESULTS} 条匹配；单次最多扫描 ${MAX_SEARCH_FILES} 个 Markdown、读取 ${MAX_SEARCH_BYTES / 1024 / 1024} MiB。`,
     inputSchema: z.object({
       query: z.string().min(1).max(200).describe("不区分大小写的搜索文本"),
       path: z.string().optional().describe("Vault 内相对目录，默认根目录")
@@ -297,10 +320,20 @@ server.registerTool(
     if (!stat.isDirectory()) throw new Error("搜索范围不是目录");
     const needle = query.toLocaleLowerCase("zh-CN");
     const matches = [];
-    for (const file of await walkMarkdown(directory)) {
+    let scannedFiles = 0;
+    let scannedBytes = 0;
+    for await (const file of walkMarkdown(directory)) {
       if (matches.length >= MAX_SEARCH_RESULTS) break;
+      scannedFiles += 1;
+      if (scannedFiles > MAX_SEARCH_FILES) {
+        throw new Error(`搜索范围超过 ${MAX_SEARCH_FILES} 个 Markdown，请缩小搜索目录`);
+      }
       const fileStat = await fs.stat(file);
       if (fileStat.size > MAX_FILE_BYTES) continue;
+      scannedBytes += fileStat.size;
+      if (scannedBytes > MAX_SEARCH_BYTES) {
+        throw new Error(`搜索读取量超过 ${MAX_SEARCH_BYTES / 1024 / 1024} MiB，请缩小搜索目录`);
+      }
       const relative = relativeFromRoot(file);
       const content = await fs.readFile(file, "utf8");
       const lines = content.split(/\r?\n/);
@@ -393,30 +426,32 @@ server.registerTool(
   async ({ path: requestedPath, content, expected_sha256: expectedSha256 }) => {
     const size = requireContentSize(content);
     const file = await resolveWritableTarget(requestedPath, true);
-    const stat = await fs.stat(file);
-    if (!stat.isFile()) throw new Error("目标不是文件");
-    if (stat.size > MAX_FILE_BYTES) throw new Error("文件超过 2 MiB 更新上限");
+    return withUpdateLock(file, async () => {
+      const stat = await fs.stat(file);
+      if (!stat.isFile()) throw new Error("目标不是文件");
+      if (stat.size > MAX_FILE_BYTES) throw new Error("文件超过 2 MiB 更新上限");
 
-    const previous = await fs.readFile(file);
-    const actualSha256 = sha256(previous);
-    if (actualSha256 !== expectedSha256.toLowerCase()) {
-      throw new Error(`文件版本已变化，拒绝覆盖。请重新读取文件信息并使用最新 SHA-256；当前 SHA-256：${actualSha256}`);
-    }
+      const previous = await fs.readFile(file);
+      const actualSha256 = sha256(previous);
+      if (actualSha256 !== expectedSha256.toLowerCase()) {
+        throw new Error(`文件版本已变化，拒绝覆盖。请重新读取文件信息并使用最新 SHA-256；当前 SHA-256：${actualSha256}`);
+      }
 
-    const backupId = await backupExisting(file, previous);
-    const beforeReplace = await fs.readFile(file);
-    if (sha256(beforeReplace) !== actualSha256) {
-      throw new Error("文件在备份后再次发生变化，已拒绝覆盖。请重新读取文件信息后重试");
-    }
-    await writeFileAtomically(file, content);
-    const written = await fs.readFile(file);
-    return jsonResult({
-      path: relativeFromRoot(file),
-      size_bytes: size,
-      sha256: sha256(written),
-      previous_sha256: actualSha256,
-      backup_id: backupId,
-      updated: true
+      const backupId = await backupExisting(file, previous);
+      const beforeReplace = await fs.readFile(file);
+      if (sha256(beforeReplace) !== actualSha256) {
+        throw new Error("文件在备份后再次发生变化，已拒绝覆盖。请重新读取文件信息后重试");
+      }
+      await writeFileAtomically(file, content);
+      const written = await fs.readFile(file);
+      return jsonResult({
+        path: relativeFromRoot(file),
+        size_bytes: size,
+        sha256: sha256(written),
+        previous_sha256: actualSha256,
+        backup_id: backupId,
+        updated: true
+      });
     });
   }
 );
