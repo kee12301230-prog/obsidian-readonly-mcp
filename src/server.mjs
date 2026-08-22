@@ -150,6 +150,47 @@ async function resolveWritableTarget(input, mustExist) {
   return target;
 }
 
+function requireVisibleDirectoryPath(candidate) {
+  const relative = path.relative(root, candidate);
+  const segments = relative.split(path.sep).filter(Boolean);
+  if (segments.length < 2) {
+    throw new Error("必须在允许的 ChatGPT 目录内创建子文件夹");
+  }
+  if (segments.some((segment) => segment.startsWith("."))) {
+    throw new Error("禁止创建或写入隐藏目录");
+  }
+  const name = segments.at(-1);
+  if (!name || Buffer.byteLength(name, "utf8") > 255) {
+    throw new Error("文件夹名称无效或过长");
+  }
+  if (/[<>:"|?*\u0000-\u001F]/u.test(name) || /[. ]$/u.test(name)) {
+    throw new Error("文件夹名称包含 Windows 不允许的字符或结尾");
+  }
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/iu.test(name)) {
+    throw new Error("文件夹名称是 Windows 保留名称");
+  }
+}
+
+async function resolveWritableDirectoryTarget(input) {
+  const candidate = validateRelativeInput(input);
+  requireLexicalWriteScope(candidate);
+  requireVisibleDirectoryPath(candidate);
+
+  const parentReal = await fs.realpath(path.dirname(candidate));
+  if (!isInside(parentReal, root) || !findWriteRoot(parentReal)) {
+    throw new Error("目标父目录不在允许的写入范围内");
+  }
+
+  const target = path.join(parentReal, path.basename(candidate));
+  try {
+    await fs.lstat(target);
+    throw new Error("目标已存在；不会修改或覆盖现有文件夹");
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+  }
+  return target;
+}
+
 async function writeFileAtomically(target, content, exclusive = false) {
   if (exclusive) {
     await fs.writeFile(target, content, { encoding: "utf8", flag: "wx", mode: 0o600 });
@@ -197,7 +238,7 @@ async function walkMarkdown(directory, results = []) {
   return results;
 }
 
-const server = new McpServer({ name: "obsidian-vault-mcp-server", version: "1.1.0" });
+const server = new McpServer({ name: "obsidian-vault-mcp-server", version: "1.2.0" });
 
 server.registerTool(
   "list_directory",
@@ -298,6 +339,23 @@ server.registerTool(
       sha256: sha256(content),
       writable: Boolean(findWriteRoot(file))
     });
+  }
+);
+
+server.registerTool(
+  "create_directory",
+  {
+    title: "在 ChatGPT 专属目录创建文件夹",
+    description: `创建一个普通子文件夹。只允许 ${WRITE_ROOT_NAMES.join("、")}；父目录必须已存在；每次只创建一级；同名目标、隐藏目录、越界路径和符号链接逃逸均拒绝。`,
+    inputSchema: z.object({
+      path: z.string().min(2).max(500).describe("两个允许目录之一内、要新建的普通文件夹相对路径")
+    }).strict(),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
+  },
+  async ({ path: requestedPath }) => {
+    const directory = await resolveWritableDirectoryTarget(requestedPath);
+    await fs.mkdir(directory, { mode: 0o700 });
+    return jsonResult({ path: relativeFromRoot(directory), created: true, type: "directory" });
   }
 );
 

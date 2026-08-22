@@ -24,7 +24,7 @@ const transport = new StdioClientTransport({
   args: [new URL("../src/server.mjs", import.meta.url).pathname.replace(/^\/(.:)/, "$1"), root],
   env: backupRoot ? { ...process.env, OBSIDIAN_MCP_BACKUP_DIR: backupRoot } : process.env
 });
-const client = new Client({ name: "obsidian-scoped-write-smoke", version: "1.1.0" });
+const client = new Client({ name: "obsidian-scoped-write-smoke", version: "1.2.0" });
 
 function resultText(result) {
   return result.content?.find((item) => item.type === "text")?.text ?? "";
@@ -47,7 +47,7 @@ try {
   await client.connect(transport);
   const tools = await client.listTools();
   const names = tools.tools.map((tool) => tool.name).sort();
-  const expected = ["create_markdown", "get_file_info", "list_directory", "read_markdown", "search_markdown", "update_markdown"];
+  const expected = ["create_directory", "create_markdown", "get_file_info", "list_directory", "read_markdown", "search_markdown", "update_markdown"];
   if (JSON.stringify(names) !== JSON.stringify(expected)) {
     throw new Error(`Unexpected tools: ${names.join(", ")}`);
   }
@@ -55,7 +55,11 @@ try {
     throw new Error("Destructive file tool was exposed");
   }
   const createTool = tools.tools.find((tool) => tool.name === "create_markdown");
+  const createDirectoryTool = tools.tools.find((tool) => tool.name === "create_directory");
   const updateTool = tools.tools.find((tool) => tool.name === "update_markdown");
+  if (createDirectoryTool?.annotations?.readOnlyHint !== false || createDirectoryTool?.annotations?.destructiveHint !== false) {
+    throw new Error("Create directory tool annotations are incorrect");
+  }
   if (createTool?.annotations?.readOnlyHint !== false || createTool?.annotations?.destructiveHint !== false) {
     throw new Error("Create tool annotations are incorrect");
   }
@@ -88,6 +92,27 @@ try {
       write_tests: "skipped for supplied real Vault"
     }, null, 2));
   } else {
+    const createdDirectoryPath = "00-ChatGPT系统入口/新文件夹";
+    const createdDirectory = await client.callTool({
+      name: "create_directory",
+      arguments: { path: createdDirectoryPath }
+    });
+    if (createdDirectory.isError) throw new Error(`Allowed directory create failed: ${resultText(createdDirectory)}`);
+    if (!(await fs.stat(path.join(root, createdDirectoryPath))).isDirectory()) throw new Error("Created directory missing");
+
+    const secondDirectory = await client.callTool({
+      name: "create_directory",
+      arguments: { path: "01-ChatGPT策略主脑/项目/新目录" }
+    });
+    if (secondDirectory.isError) throw new Error("Second write root directory create failed");
+
+    await expectToolError("create_directory", { path: createdDirectoryPath }, "Existing directory create");
+    await expectToolError("create_directory", { path: "00-ChatGPT系统入口/.hidden" }, "Hidden directory create");
+    await expectToolError("create_directory", { path: "00-ChatGPT系统入口/missing/child" }, "Missing parent directory create");
+    await expectToolError("create_directory", { path: "notes/forbidden" }, "Forbidden directory create");
+    await expectToolError("create_directory", { path: "../escape" }, "Directory traversal");
+    await expectToolError("create_directory", { path: path.resolve(root, "00-ChatGPT系统入口", "absolute") }, "Absolute directory create");
+
     const createPath = "00-ChatGPT系统入口/created.md";
     const createContent = "# Created\n\nCreated by scoped MCP test.\n";
     const created = await client.callTool({ name: "create_markdown", arguments: { path: createPath, content: createContent } });
@@ -147,6 +172,9 @@ try {
       await fs.writeFile(path.join(outside, "outside.md"), "# Outside\n", "utf8");
       const link = path.join(root, "00-ChatGPT系统入口", "outside-link");
       await fs.symlink(outside, link, process.platform === "win32" ? "junction" : "dir");
+      await expectToolError("create_directory", {
+        path: "00-ChatGPT系统入口/outside-link/escaped-directory"
+      }, "Symlink directory creation escape");
       await expectToolError("create_markdown", {
         path: "00-ChatGPT系统入口/outside-link/escape.md",
         content: "forbidden"
@@ -162,6 +190,10 @@ try {
       ok: true,
       tools: names,
       read_everywhere: true,
+      create_directory_allowed_roots: true,
+      create_directory_existing_blocked: true,
+      create_directory_hidden_blocked: true,
+      create_directory_missing_parent_blocked: true,
       create_allowed_roots: true,
       create_overwrite_blocked: true,
       update_with_sha256: true,
